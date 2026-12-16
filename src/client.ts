@@ -29,6 +29,10 @@ import CrosisError from './util/CrosisError';
 // redirect initiator (only effective after a redirect)
 const MAX_RETRY_COUNT = 10;
 
+// A connection that drops sooner than this after connecting counts as unstable,
+// and the reconnect is delayed with the same backoff as failed connect attempts.
+const STABLE_CONNECTION_MS = 10000;
+
 type ChannelRequest<Ctx> =
   | {
       options: ChannelOptions<Ctx>;
@@ -169,6 +173,21 @@ export class Client<Ctx = null> {
   private connectTimeoutId: ReturnType<typeof setTimeout> | null;
 
   /**
+   * When the current websocket connected, or null while not connected.
+   *
+   * @hidden
+   */
+  private connectedAt: number | null;
+
+  /**
+   * How many connections in a row dropped within `STABLE_CONNECTION_MS`.
+   * Used as the retry number for the reconnect backoff.
+   *
+   * @hidden
+   */
+  private unstableConnectionCount: number;
+
+  /**
    * Abort controller is used so that when the user calls client.close while
    * we're fetching connection metadata, we can be sure that we don't have a
    * `connect` call lingering around waiting for connection metadata and
@@ -227,6 +246,8 @@ export class Client<Ctx = null> {
     this.channelRequests = [];
     this.retryTimeoutId = null;
     this.connectTimeoutId = null;
+    this.connectedAt = null;
+    this.unstableConnectionCount = 0;
     this.fetchTokenAbortControllers = new Map();
     this.destroyed = false;
     this.connectionMetadata = null;
@@ -305,6 +326,7 @@ export class Client<Ctx = null> {
     });
 
     this.chan0Cb = cb;
+    this.unstableConnectionCount = 0;
     this.connect({ tryCount: 0, websocketFailureCount: 0, connectionId: this.connectionId });
   };
 
@@ -952,10 +974,12 @@ export class Client<Ctx = null> {
     tryCount,
     websocketFailureCount,
     connectionId,
+    delayMs = 0,
   }: {
     tryCount: number;
     websocketFailureCount: number;
     connectionId: number; // used to disambiguate open calls while async behavior is in flight.
+    delayMs?: number;
   }) => {
     this.debug({
       type: 'breadcrumb',
@@ -1051,6 +1075,20 @@ export class Client<Ctx = null> {
         return this.handleRedirect(redirect.url);
       }
     });
+
+    if (delayMs > 0) {
+      // Wait in the CONNECTING state, like `retryConnect`, so `close` and
+      // `destroy` cancel the pending reconnect through `retryTimeoutId`.
+      this.retryTimeoutId = setTimeout(() => {
+        this.retryTimeoutId = null;
+        chan0.handleClose({ initiator: 'client', willReconnect: true });
+        delete this.channels[0];
+        this.setConnectionState(ConnectionState.DISCONNECTED);
+        this.connect({ tryCount, websocketFailureCount, connectionId });
+      }, delayMs);
+
+      return;
+    }
 
     if (!this.connectOptions.reuseConnectionMetadata || this.connectionMetadata === null) {
       if (this.fetchTokenAbortControllers.get(connectionId)) {
@@ -1618,6 +1656,7 @@ export class Client<Ctx = null> {
     // connection state possibly has a listener, so it needs the deferred close.
     // note that CONNECTED is set _before_ the chan0Cb to match the
     // pre-10.1 behavior of state being CONNECTED inside the chan0Cb.
+    this.connectedAt = Date.now();
     this.setConnectionState(ConnectionState.CONNECTED);
     this.debug({ type: 'breadcrumb', message: 'status:connected' });
 
@@ -1690,6 +1729,9 @@ export class Client<Ctx = null> {
 
     const willClientReconnect =
       closeReason === ClientCloseReason.Disconnected || closeReason === ClientCloseReason.Temporary;
+
+    const { connectedAt } = this;
+    this.connectedAt = null;
 
     this.channelRequests.forEach((channelRequest) => {
       const willChannelReconnect: boolean = willClientReconnect && !channelRequest.closeRequested;
@@ -1818,6 +1860,19 @@ export class Client<Ctx = null> {
       return;
     }
 
+    let delayMs = 0;
+    if (
+      closeReason === ClientCloseReason.Disconnected &&
+      connectedAt !== null &&
+      Date.now() - connectedAt < STABLE_CONNECTION_MS &&
+      this.connectOptions
+    ) {
+      delayMs = this.connectOptions.getNextRetryDelayMs(this.unstableConnectionCount);
+      this.unstableConnectionCount++;
+    } else {
+      this.unstableConnectionCount = 0;
+    }
+
     this.debug({
       type: 'breadcrumb',
       message: 'status:reconnecting',
@@ -1828,6 +1883,7 @@ export class Client<Ctx = null> {
       tryCount: 0,
       websocketFailureCount: 0,
       connectionId: this.connectionId,
+      delayMs,
     });
   };
 
