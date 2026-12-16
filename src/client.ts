@@ -1876,7 +1876,6 @@ export class Client<Ctx = null> {
     this.debug({
       type: 'breadcrumb',
       message: 'status:reconnecting',
-      data: { delayMs, unstableConnectionCount: this.unstableConnectionCount },
     });
 
     this.connectionId++;
