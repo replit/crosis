@@ -6,7 +6,7 @@ const BACKOFF_FACTOR = 1.7;
 const MAX_BACKOFF = 15000;
 
 /**
- * Calculates the backoff for n retry
+ * Calculates the backoff for the nth retry
  */
 export function defaultGetNextRetryDelay(retryNumber: number): number {
   const randomMs = Math.floor(Math.random() * 500);

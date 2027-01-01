@@ -44,7 +44,7 @@ export class Channel {
   private requestMap: { [ref: string]: (res: RequestResult) => void };
 
   /**
-   * Make shift event emitter listener array. Any time `onCommand`
+   * Makeshift event emitter listener array. Any time `onCommand`
    * is called we push the callback into this array.
    * When we receive a command from the client through
    * `handleCommand` we call all the callbacks in this array
@@ -150,7 +150,7 @@ export class Channel {
    * Sends a command on the channel and returns a promise
    * that is resolved when we get a response.
    *
-   * Be ware, not all messages can have a result, so the promise
+   * Beware, not all messages can have a result, so the promise
    * might never resolve.
    *
    * @param cmdJson shape of a command see [[api.ICommand]]
